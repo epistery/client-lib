@@ -31,7 +31,10 @@ function continuityId() {
 export function adAgency(session) {
   const d = session?.params?.discovery;
   if (d?.ads?.enabled !== true) return null;
-  if ((session.defaultRole || 'none') === 'none') return null;   // a private session declares nothing to strangers
+  // The publisher is sovereign: a session carries ads because its signed, public
+  // declaration says so (ads.enabled). This is independent of defaultRole — that
+  // gates content read / seats, not whether the publisher advertises. A private,
+  // sealed board can carry ads; its posts stay sealed, only the declaration is public.
   try {
     const u = new URL(d.ads.agency);
     return u.protocol === 'https:' || u.hostname === 'localhost' ? u.origin : null;

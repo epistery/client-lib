@@ -238,6 +238,21 @@ export async function verifyDeclaration(declaration, { owner, sessionId }, recov
  * that owns it — named for everything it does not declare. The host only serves
  * the page; the voucher is the contract (`digitalName` is the owner contract).
  */
+/**
+ * Whether a session's declaration says anything to discovery — the publisher's
+ * opt-in. Empty ⇒ not indexed; non-empty ⇒ a public, contract-backed record that
+ * ad networks, Scan and search may read. Independent of defaultRole, which gates
+ * content read / seats, not whether the publisher declares. One rule, shared by
+ * the console descriptor endpoints and Scan ingestion — don't re-derive it.
+ */
+export function declaresDiscovery(declaration) {
+  const d = declaration;
+  if (!d) return false;
+  return !!(d.title || d.description || d.audience
+    || (Array.isArray(d.coreConcepts) && d.coreConcepts.length)
+    || d.ads?.enabled === true);
+}
+
 export function sessionDiscoveryDocument({ origin, owner, ownerName = null, session, declaration = null }) {
   const d = declaration;
   const handle = encodeURIComponent(ownerName || owner);
