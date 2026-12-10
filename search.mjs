@@ -95,3 +95,22 @@ export function rankMatches(inverted, query) {
     .map(([docId, s]) => ({ docId, score: s }))
     .sort((a, b) => b.score - a.score);
 }
+
+// A title compared for lookup: trimmed, case-folded. The one place this
+// normalization lives, so a name resolves the same in every member reader.
+export const normTitle = (s) => String(s || '').trim().toLowerCase();
+
+// The member navigation view over the opened index's `docs` map
+// ({ id: { title, refs, t, m } }). The index is the single owner of the
+// member-visible human layer (titles + the link graph); this turns it into the
+// lookups a reader needs — a doc's title, and a name/WikiWord back to its opaque
+// id — so the CLI/bridge and the browser resolve names identically.
+export function navIndex(docs = {}) {
+  const titleToId = new Map();
+  for (const [id, c] of Object.entries(docs)) if (c && c.title) titleToId.set(normTitle(c.title), id);
+  return {
+    docs,
+    titleForId: (id) => (docs[id] && docs[id].title) || null,
+    idForTitle: (t) => titleToId.get(normTitle(t)) || null,
+  };
+}
