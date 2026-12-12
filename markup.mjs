@@ -141,38 +141,39 @@ export default class MarkUp {
    */
   async initMermaid() {
     if (typeof window === 'undefined') return;
+    if (this.mermaidInitialized) return;
+    if (window.mermaid) { this.mermaidInitialized = true; return; }
 
-    // Check if mermaid is already loaded
-    if (window.mermaid) {
-      this.mermaidInitialized = true;
-      return;
-    }
-
-    await new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js';
-      script.onload = resolve;
-      script.onerror = reject;
-      document.head.appendChild(script);
-    });
-
-    const config = {
-      startOnLoad: false,
-      theme: 'default',
-      securityLevel: 'loose',
-      flowchart: { nodeSpacing: 60, rankSpacing: 100 }
-    };
+    // Mermaid is OPTIONAL — it renders diagrams, not prose. A failure here must
+    // NEVER reject: render() awaits init(), so a throw would abort the whole doc
+    // and showDoc's catch would drop it to RAW markdown (the outage this fixes).
+    // Mark initialized up front (load at most once, never retry per render) and
+    // swallow every failure — markdown always renders; diagrams simply don't.
+    this.mermaidInitialized = true;
 
     try {
-      const elk = await import('https://cdn.jsdelivr.net/npm/@mermaid-js/layout-elk@0.2.0/dist/mermaid-layout-elk.esm.min.mjs');
-      window.mermaid.registerLayoutLoaders(elk.default);
-      config.layout = 'elk';
+      // Served by the HOST at /lib/mermaid.min.js — a console route (like /lib/jsqr.js)
+      // that sends mermaid's dist from the shell's node_modules. Never a public CDN:
+      // a pinned build (no `@11` drift) and no third-party origin reading page loads.
+      // UMD bundle — sets window.mermaid when loaded as a classic <script>.
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = '/lib/mermaid.min.js';
+        script.onload = resolve;
+        script.onerror = () => reject(new Error('mermaid script failed to load'));
+        document.head.appendChild(script);
+      });
+      if (!window.mermaid) throw new Error('mermaid global missing after load');
+      // Built-in dagre layout — no ELK plugin (one less dependency, one less CDN).
+      window.mermaid.initialize({
+        startOnLoad: false,
+        theme: 'default',
+        securityLevel: 'loose',
+        flowchart: { nodeSpacing: 60, rankSpacing: 100 }
+      });
     } catch (err) {
-      console.warn('[MarkUp] ELK layout plugin failed to load; falling back to dagre', err);
+      console.warn('[MarkUp] Mermaid unavailable; diagrams will not render (markdown is unaffected):', err?.message || err);
     }
-
-    window.mermaid.initialize(config);
-    this.mermaidInitialized = true;
   }
 
   /**
