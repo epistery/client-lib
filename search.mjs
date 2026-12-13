@@ -15,6 +15,8 @@
 // result rides the write — the same seam _refs ride. The term set itself is
 // content (it reveals the body), so unlike _refs it is sealed, never clear.
 
+import { wikiName } from './wikiwords.mjs';
+
 // Common words carry no signal and bloat every posting list; a short, boring
 // stop set keeps the sidecar lean. English only for v1 — grow it when a
 // non-English corpus actually needs it rather than guessing now.
@@ -96,9 +98,8 @@ export function rankMatches(inverted, query) {
     .sort((a, b) => b.score - a.score);
 }
 
-// A title compared for lookup: trimmed, case-folded. The one place this
-// normalization lives, so a name resolves the same in every member reader.
-export const normTitle = (s) => String(s || '').trim().toLowerCase();
+// A name resolves through wikiName (wikiwords.mjs) — the ONE canonicalization, case
+// significant. Do NOT lowercase-fold a name here; that threw WikiWord case away.
 
 // The member navigation view over the opened index's `docs` map
 // ({ id: { title, refs, t, m } }). The index is the single owner of the
@@ -106,11 +107,11 @@ export const normTitle = (s) => String(s || '').trim().toLowerCase();
 // lookups a reader needs — a doc's title, and a name/WikiWord back to its opaque
 // id — so the CLI/bridge and the browser resolve names identically.
 export function navIndex(docs = {}) {
-  const titleToId = new Map();
-  for (const [id, c] of Object.entries(docs)) if (c && c.title) titleToId.set(normTitle(c.title), id);
+  const nameToId = new Map();
+  for (const [id, c] of Object.entries(docs)) if (c && c.title) nameToId.set(wikiName(c.title), id);
   return {
     docs,
     titleForId: (id) => (docs[id] && docs[id].title) || null,
-    idForTitle: (t) => titleToId.get(normTitle(t)) || null,
+    idForTitle: (t) => nameToId.get(wikiName(t)) || null,
   };
 }

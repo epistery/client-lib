@@ -67,3 +67,29 @@ export function extractWikiWords(body) {
   }
   return Array.from(ids);
 }
+
+/**
+ * The canonical WikiName of a page name or heading — the case-significant CamelCase
+ * token a WikiWord link resolves to. A WikiWord (`PlansAndReports`) and the humanized
+ * heading it reads as (`Plans and Reports`) share ONE WikiName: split on whitespace,
+ * capitalize each word's first letter, join. Case *within* a word is preserved (so a
+ * real WikiWord like `PlansAndReports` is stable), only word-initials are forced up —
+ * so a heading's natural spacing and connective casing (`and`) still resolve, while
+ * `plansandreports` or a different phrase does not. A page is addressable by a WikiWord
+ * iff its `#` heading camelizes to that WikiWord; rename the heading to a different
+ * phrase and the old WikiWord no longer finds it.
+ *
+ * This is the ONE place the rule lives — do NOT lowercase-fold a name anywhere else;
+ * WikiWord case is meaning. Every member reader (browser mount, CLI bridge, navIndex)
+ * resolves a name through this, so they resolve identically.
+ * @param {string} s a WikiWord, a `#` heading, or a title-shaped URL segment
+ * @returns {string} the canonical CamelCase WikiName ('' for empty input)
+ */
+export function wikiName(s) {
+  return String(s || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join('');
+}
