@@ -40,7 +40,13 @@ export function tombstone(record, by, keep = ['id', 'type', 'from', 'timestamp']
  * (a record that fails to read is skipped, never a thrown list), drop tombstones.
  * Returns [{ path, match, record }] in listing order; `match` is the regex match
  * so a caller can take an id out of the name without a second parse.
+ *
+ * At most READS_AT_ONCE reads are in flight. Every read lands on the store, and a
+ * folder can hold thousands of records: reading them all at once queued 1,800
+ * storage reads behind the relay's sockets and filled the console's heap
+ * (2026-12-19). A few at a time keeps a listing as fast as the store allows.
  */
+export const READS_AT_ONCE = 8;
 export async function listRecords(storage, re) {
   const items = await storage.list();
   const hits = [];
@@ -48,11 +54,17 @@ export async function listRecords(storage, re) {
     const match = re.exec(it.path);
     if (match) hits.push({ path: it.path, match });
   }
-  const records = await Promise.all(hits.map(async (h) => {
-    let record = null;
-    try { record = await storage.readJSON(h.path, null); } catch { record = null; }
-    return record && !isDeleted(record) ? { ...h, record } : null;
-  }));
+  const records = new Array(hits.length).fill(null);
+  let next = 0;
+  const reader = async () => {
+    while (next < hits.length) {
+      const i = next++;
+      let record = null;
+      try { record = await storage.readJSON(hits[i].path, null); } catch { record = null; }
+      if (record && !isDeleted(record)) records[i] = { ...hits[i], record };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, hits.length) }, reader));
   return records.filter(Boolean);
 }
 
