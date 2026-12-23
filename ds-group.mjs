@@ -95,17 +95,75 @@ function decodeCred(b64url) {
 }
 const decBytes = (buf) => JSON.parse(new TextDecoder().decode(new Uint8Array(buf)));
 
+// The key-history transport: the four things a group asks of the relay's ordering
+// store — its head, its log, one commit's bytes, and appending a commit. Over HTTP by
+// default: a browser on its own origin (relayUrl '', its cookie), or a remote device
+// whose fetchImpl signs each request (the epistery CLI). A host that runs the relay in
+// its own process hands the group that relay directly instead (sessions
+// openServerGroup) — never an HTTP call to its own address.
+//
+// A read that fails is a failure, never an empty answer. The relay answers 200 with a
+// list, an empty one included, so any other status is a refusal, a chain that did not
+// answer, or a relay error — and a group told "no history" when its history could not
+// be read reports a member as unseated (ChainIsTruth, PredictableFailure).
+export function httpDs({ relayUrl = '', contract, session, fetchImpl } = {}) {
+  const base = `${String(relayUrl).replace(/\/+$/, '')}/ds/${contract}/${session}`;
+  const fetch = fetchImpl || globalThis.fetch.bind(globalThis);
+  const failed = async (r, what) => {
+    const j = typeof r.json === 'function' ? await r.json().catch(() => ({})) : {};
+    return Object.assign(new Error(`DS ${what} → ${r.status}${j?.error ? ` (${j.error})` : ''}`), { status: r.status, code: 'DS_READ_FAILED' });
+  };
+  return {
+    async head() {
+      const r = await fetch(`${base}/head`);
+      if (!r.ok) throw await failed(r, 'head');
+      return r.json();
+    },
+    async log(since = 0) {
+      const r = await fetch(`${base}/log?since=${since}`);
+      if (!r.ok) throw await failed(r, 'log');
+      return r.json();
+    },
+    async commit(epoch) {
+      const r = await fetch(`${base}/commit/${epoch}`);
+      if (r.status === 404) return null;
+      if (!r.ok) throw await failed(r, `commit/${epoch}`);
+      return new Uint8Array(await r.arrayBuffer());
+    },
+    // Opaque octet-stream, NOT application/json: the relay's global express.json
+    // would consume a json body before the DS route's raw parser, and the DS is
+    // blind — the bytes are opaque ciphertext to it regardless.
+    async append({ body, auth, baseEpoch, format }) {
+      const r = await fetch(`${base}/commit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream', authorization: auth, 'x-ds-epoch': String(baseEpoch), 'x-ds-format': String(format) },
+        body,
+      });
+      if (r.status === 409) { const j = await r.json().catch(() => ({})); return { conflict: true, current: j.current }; }
+      if (r.status === 426) {
+        const j = await r.json().catch(() => ({}));
+        const e = new Error(j.error || 'the relay no longer accepts commits from this client — reload the page');
+        e.code = 'STALE_CLIENT';
+        throw e;
+      }
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `DS commit → ${r.status}`); }
+      return r.json();   // { ok, epoch, hash }
+    },
+  };
+}
+
 export class DsGroup {
   // opts:
-  //   relayUrl, contract, session      — the DS coordinates
+  //   contract, session                — the group's coordinates
+  //   ds      — the key-history transport (httpDs below, or a host's in-process one);
+  //             default httpDs({ relayUrl, contract, session, fetchImpl })
+  //   relayUrl, fetchImpl              — the default transport's origin and fetch
   //   address, rivetPriv, rivetPub     — this member's rivet (its leaf)
   //   sign(method, subpath, bodyBytes) -> Promise<'Bot <cred>'>  (rivet/wallet-signed)
   //   stack   — crypto stack (default cryptoStack())
   //   store   — { load(): state|null, save(state) }  committer persistence (optional)
-  //   fetchImpl — default globalThis.fetch
   //   capacity — tree leaf capacity (default 8)
   constructor(opts) {
-    this.relayUrl = String(opts.relayUrl).replace(/\/+$/, '');
     this.contract = opts.contract;
     this.session = opts.session;
     this.address = String(opts.address).toLowerCase();
@@ -114,7 +172,7 @@ export class DsGroup {
     this.sign = opts.sign;
     this.stack = opts.stack || cryptoStack();
     this.store = opts.store || null;
-    this.fetch = opts.fetchImpl || globalThis.fetch.bind(globalThis);
+    this.ds = opts.ds || httpDs({ relayUrl: opts.relayUrl, contract: opts.contract, session: opts.session, fetchImpl: opts.fetchImpl });
     this.capacity = opts.capacity || DEFAULT_CAPACITY;
     // leafDecap: for a NON-EXTRACTABLE leaf (the browser rivet), the wallet's
     // computeSharedSecret — (ephemeralEncHex) => Promise<Uint8Array shared>.
@@ -138,7 +196,6 @@ export class DsGroup {
     return m;
   }
 
-  _u(p) { return `${this.relayUrl}/ds/${this.contract}/${this.session}${p}`; }
   groupKey() { return this.member?.groupKey || null; }
   epoch() { return this.member?.epoch || 0; }
   // Set when a commit in the log cannot be applied: { epoch, code, reason, signer }.
@@ -163,22 +220,12 @@ export class DsGroup {
   // null/absent tag resolves to NO key: an untagged record is a fault, not a guess.
   keyForEpoch(epoch) { return this.member ? this.member.keyForEpoch(epoch) : null; }
 
-  // ---- DS reads (public) -----------------------------------------------------
-  async _log(since = 0) {
-    const r = await this.fetch(this._u(`/log?since=${since}`));
-    if (!r.ok) return [];
-    return r.json();
-  }
-  async _head() {
-    const r = await this.fetch(this._u('/head'));
-    if (!r.ok) throw new Error(`DS head → ${r.status}`);
-    return r.json();   // { epoch, head }
-  }
+  // ---- DS reads (through the transport) ---------------------------------------
+  async _log(since = 0) { return this.ds.log(since); }
+  async _head() { return this.ds.head(); }   // { epoch, head }
   async _payload(epoch) {
-    const r = await this.fetch(this._u(`/commit/${epoch}`));
-    if (r.status === 404) return null;
-    if (!r.ok) throw new Error(`DS commit/${epoch} → ${r.status}`);
-    const raw = new Uint8Array(await r.arrayBuffer());
+    const raw = await this.ds.commit(epoch);
+    if (raw == null) return null;
     this._raw.set(epoch, raw);
     return decBytes(raw);
   }
@@ -246,23 +293,7 @@ export class DsGroup {
   async _post(envelope, baseEpoch) {
     const body = encBytes(envelope);
     const auth = await this.sign('POST', `${this.session}/_ds/commit`, body);
-    // Opaque octet-stream, NOT application/json: the relay's global express.json
-    // would consume a json body before the DS route's raw parser, and the DS is
-    // blind — the bytes are opaque ciphertext to it regardless.
-    const r = await this.fetch(this._u('/commit'), {
-      method: 'POST',
-      headers: { 'content-type': 'application/octet-stream', authorization: auth, 'x-ds-epoch': String(baseEpoch), 'x-ds-format': String(DS_FORMAT) },
-      body,
-    });
-    if (r.status === 409) { const j = await r.json().catch(() => ({})); return { conflict: true, current: j.current }; }
-    if (r.status === 426) {
-      const j = await r.json().catch(() => ({}));
-      const e = new Error(j.error || 'the relay no longer accepts commits from this client — reload the page');
-      e.code = 'STALE_CLIENT';
-      throw e;
-    }
-    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `DS commit → ${r.status}`); }
-    return r.json();   // { ok, epoch, hash }
+    return this.ds.append({ body, auth, baseEpoch, format: DS_FORMAT });   // { ok, epoch, hash } | { conflict, current }
   }
 
   // Awaited: the store may self-encrypt (async), and a committer's own path
